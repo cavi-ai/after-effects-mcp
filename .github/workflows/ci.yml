@@ -23,9 +23,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.15"
+          enable-cache: true
       - name: Install FFmpeg
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
       - run: uv sync --locked --dev
@@ -43,19 +44,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.15"
+          enable-cache: true
       - run: uv sync --locked --dev
+      - id: mcpeval
+        name: Find MCP Eval main
+        env:
+          TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
+        run: |
+          git config --global "http.$GITHUB_SERVER_URL/.extraHeader" "Authorization: token $TOKEN"
+          sha=$(git ls-remote "$GITHUB_SERVER_URL/cavi-ai/mcp-eval" refs/heads/main | cut -f1)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # A build of MCP Eval main is kept until main moves.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: mcpeval-cache
+        with:
+          path: ~/.cache/mcp-eval
+          key: mcpeval-${{ steps.mcpeval.outputs.sha }}
       - uses: https://github.com/dtolnay/rust-toolchain@stable
+        if: steps.mcpeval-cache.outputs.cache-hit != 'true'
       - name: Build MCP Eval from main
+        if: steps.mcpeval-cache.outputs.cache-hit != 'true'
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-          SOURCE_TOKEN: ${{ secrets.CONSUMER_DISPATCH_TOKEN }}
+          MCPEVAL_SHA: ${{ steps.mcpeval.outputs.sha }}
         run: |
-          git config --global "http.$GITHUB_SERVER_URL/.extraHeader" "Authorization: token $SOURCE_TOKEN"
-          cargo install --locked --git "$GITHUB_SERVER_URL/cavi-ai/mcp-eval" --branch main \
-            --root "$RUNNER_TEMP/mcp-eval" mcpeval
+          cargo install --locked --git "$GITHUB_SERVER_URL/cavi-ai/mcp-eval" --rev "$MCPEVAL_SHA" \
+            --root ~/.cache/mcp-eval mcpeval
+      - name: Use MCP Eval
+        run: |
+          git config --global --unset-all "http.$GITHUB_SERVER_URL/.extraHeader"
+          mkdir -p "$RUNNER_TEMP/mcp-eval"
+          cp -R ~/.cache/mcp-eval/. "$RUNNER_TEMP/mcp-eval/"
           echo "MCPEVAL_EXECUTABLE=$RUNNER_TEMP/mcp-eval/bin/mcpeval" >> "$GITHUB_ENV"
           revision=$(jq -r '.installs | keys[] | select(startswith("mcpeval "))' "$RUNNER_TEMP/mcp-eval/.crates2.json" \
             | sed -E 's/.*#([0-9a-f]{40})\)$/\1/')
@@ -70,7 +93,8 @@ jobs:
 
   pin-consumers:
     needs: [check, evals]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Called jobs see github.event_name as workflow_call, so only the ref selects main.
+    if: github.ref == 'refs/heads/main'
     permissions: {}
     uses: cavi-ai/mcp-core/.github/workflows/pin-consumers.yml@main
     with:
