@@ -1,12 +1,13 @@
 """Comps and layers: create, change, text, shapes, masks, cameras, materials and markers."""
 
+import asyncio
 from typing import Annotated, Any, Literal
 
-from cavi_mcp_core.server import DESTRUCTIVE, WRITES
+from cavi_mcp_core.server import DESTRUCTIVE, WRITES, need, reject_foreign
 from pydantic import Field
 
 from .. import edit, host, models
-from ..app import Comp, Project, given, mcp, scene
+from ..app import Comp, Project, distinct_times, given, mcp, scene
 from ..models import (
     BeatGrid,
     CameraSpec,
@@ -29,18 +30,27 @@ from ..models import (
 @mcp.tool(annotations=DESTRUCTIVE)
 async def ae_comp_new(
         project: Project, name: Annotated[str, Field(description="Name of the new comp.")],
-        width: Annotated[int, Field(ge=4, le=30000, description="Width in pixels.")],
-        height: Annotated[int, Field(ge=4, le=30000, description="Height in pixels.")],
-        duration: Annotated[float, Field(gt=0, le=10800, description="Duration in seconds.")],
-        fps: Annotated[float, Field(gt=0, le=240, description="Frame rate.")] = 30,
+        width: Annotated[Annotated[int, Field(ge=4, le=30000)] | None,
+                         Field(description="Width in pixels; defaults to the footage's.")] = None,
+        height: Annotated[Annotated[int, Field(ge=4, le=30000)] | None,
+                          Field(description="Height in pixels; defaults to the footage's.")] = None,
+        duration: Annotated[Annotated[float, Field(gt=0, le=10800)] | None,
+                            Field(description="Duration in seconds; defaults to the footage's.")] = None,
+        fps: Annotated[Annotated[float, Field(gt=0, le=240)] | None,
+                       Field(description="Frame rate; defaults to the footage's, else 30.")] = None,
         background: Annotated[Color, Field(description="Background color, RGB 0 to 1.")] = [0, 0, 0],
         renderer: Annotated[str | None, Field(description="ADBE Advanced 3d, ADBE Calder or ADBE Ernst.")] = None,
-        replace: Annotated[bool, Field(description="Remove an existing comp of that name first.")] = False
+        replace: Annotated[bool, Field(description="Remove an existing comp of that name first.")] = False,
+        footage: Annotated[str | None, Field(
+            description="Absolute path of a video or still, imported once; the comp takes its size, pixel aspect, "
+                        "duration and frame rate where not given, and holds it as layer 1.")] = None
 ) -> models.CompNew:
-    """Create a comp with its size, duration, frame rate, background and 3D renderer."""
-    return await scene("ae_comp_new", project, {"name": name, "width": width, "height": height,
-                                                "duration": duration, "fps": fps, "background": background,
-                                                "renderer": renderer, "replace": replace})
+    """Create a comp with its size, duration, frame rate, background and 3D renderer, or from a footage file."""
+    if footage is None and None in (width, height, duration):
+        raise ValueError("A comp without footage needs width, height and duration")
+    return await scene("ae_comp_new", project, {
+        "name": name, "width": width, "height": height, "duration": duration, "fps": fps, "background": background,
+        "renderer": renderer, "replace": replace, "footage": None if footage is None else str(host.absolute(footage))})
 
 
 @mcp.tool(annotations=WRITES)
@@ -75,7 +85,7 @@ async def ae_comp_set(
 async def ae_layer_add(project: Project,
                        layer: Annotated[LayerSpec, Field(description="The layer to add and its settings.")]
                        ) -> models.LayerAdded:
-    """Add a solid, text, footage, 3D model (.glb, .gltf, .obj; Advanced 3D comps only), nested comp (`source`), rectangle, null, camera, light (point, spot, parallel, ambient, environment) or adjustment layer with transform, 3D, timing, parent, blend mode and matte."""
+    """Add a solid, text, footage, 3D model (.glb, .gltf, .obj; Advanced 3D comps only), parametric mesh (`mesh_type`), nested comp (`source`), rectangle, null, camera, light (point, spot, parallel, ambient, environment) or adjustment layer with transform, 3D, timing, parent, blend mode and matte."""
     if layer.kind == "comp" and not layer.source:
         raise ValueError("A comp layer needs source, the name of the comp to nest")
     if layer.kind in ("footage", "model"):
@@ -107,14 +117,36 @@ async def ae_layer_set(
         motion_blur: Annotated[bool | None, Field(description="Motion blur switch.")] = None,
         track_matte: Annotated[TrackMatte | Literal["none"] | None,
                                Field(description="Track matte layer and type; none removes it.")] = None,
+        collapse_transformation: Annotated[bool | None, Field(
+            description="Collapse transformations on a comp layer, continuous rasterization on a shape, text or "
+                        "vector layer.")] = None,
+        guide: Annotated[bool | None, Field(description="Guide layer switch; a guide layer does not render.")] = None,
+        auto_orient: Annotated[Literal["off", "along_path", "camera_or_poi", "toward_camera"] | None, Field(
+            description="Auto-orient: along_path, camera_or_poi (a 3D layer faces the camera) or toward_camera "
+                        "(text characters face the camera).")] = None,
+        quality: Annotated[Literal["best", "draft", "wireframe"] | None, Field(description="Quality switch.")] = None,
+        sampling: Annotated[Literal["bilinear", "bicubic"] | None,
+                            Field(description="Sampling for scaled and rotated pixels.")] = None,
+        adjustment: Annotated[bool | None, Field(description="Adjustment layer switch.")] = None,
         properties: Annotated[dict[str, Any] | None,
-                              Field(description="Static values by property path, such as Transform/Opacity or "
-                                                "Effects/Glow/Glow Threshold.")] = None) -> models.LayerChanged:
+                              Field(description="Static values by property path, such as Transform/Opacity, "
+                                                "Effects/Glow/Glow Threshold or Geometry Options/Extrusion Depth "
+                                                "(3D text and shapes in Advanced 3D or Cinema 4D comps). A menu "
+                                                "takes its item text, as ae_properties lists items, or its 1-based "
+                                                "index. A layer parameter, such as Effects/Displacement Map/"
+                                                "Displacement Map Layer, takes its layer index or {layer, stage} ("
+                                                + models.STAGE + ").")] = None,
+        mesh: Annotated[models.MeshOptions | None, Field(description=models.MESH)] = None,
+        bevel: Annotated[models.BevelOptions | None, Field(description=models.BEVEL)] = None
+) -> models.LayerChanged:
     """Change an existing layer: switches, label, timing, stretch, blend mode, parent, 3D, motion blur, track
-    matte and static property values."""
+    matte, collapse, guide, auto-orient, quality, sampling, adjustment, static property values and a parametric
+    mesh's mesh and bevel options."""
     given(name=name, enabled=enabled, solo=solo, shy=shy, locked=locked, label=label, in_point=in_point,
           out_point=out_point, start_time=start_time, stretch=stretch, blend_mode=blend_mode, parent=parent,
-          three_d=three_d, motion_blur=motion_blur, track_matte=track_matte, properties=properties,
+          three_d=three_d, motion_blur=motion_blur, track_matte=track_matte,
+          collapse_transformation=collapse_transformation, guide=guide, auto_orient=auto_orient, quality=quality,
+          sampling=sampling, adjustment=adjustment, properties=properties, mesh=mesh, bevel=bevel,
           no_parent=True if no_parent else None)
     if stretch == 0:
         raise ValueError("stretch cannot be 0")
@@ -125,8 +157,16 @@ async def ae_layer_set(
             "start_time": start_time, "stretch": stretch, "blend_mode": blend_mode, "parent": parent,
             "no_parent": no_parent, "three_d": three_d, "motion_blur": motion_blur,
             "track_matte": track_matte.model_dump() if isinstance(track_matte, TrackMatte) else track_matte,
-            "properties": properties or {}}
+            "collapse_transformation": collapse_transformation, "guide": guide, "auto_orient": auto_orient,
+            "quality": quality, "sampling": sampling, "adjustment": adjustment, "properties": properties or {},
+            "mesh": mesh.model_dump() if mesh else None, "bevel": bevel.model_dump() if bevel else None}
     return await scene("ae_layer_set", project, args)
+
+
+# The optional arguments each ae_layer_edit action reads, and the one it cannot do without.
+LAYER_EDIT_USES = {"duplicate": {"name"}, "delete": set(), "reorder": {"move_to"}, "split": {"time"},
+                   "precompose": {"name"}, "copy": {"to_comp"}}
+LAYER_EDIT_NEEDS = {"reorder": "move_to", "split": "time", "precompose": "name", "copy": "to_comp"}
 
 
 @mcp.tool(annotations=DESTRUCTIVE)
@@ -134,23 +174,38 @@ async def ae_layer_edit(
         project: Project, comp: Comp,
         layers: Annotated[list[models.Layer], Field(min_length=1, description="Layers to edit, by index or "
                                                                               "name.")],
-        action: Annotated[Literal["duplicate", "delete", "reorder", "split", "precompose"],
+        action: Annotated[Literal["duplicate", "delete", "reorder", "split", "precompose", "copy"],
                           Field(description="What to do with the layers.")],
         time: Annotated[Annotated[float, Field(ge=0)] | None, Field(description="Split time, comp "
                                                                                "seconds.")] = None,
         move_to: Annotated[Literal["top", "bottom"] | Annotated[int, Field(ge=1)] | None,
                            Field(description="Reorder target: top, bottom or a 1-based index.")] = None,
         name: Annotated[str | None, Field(description="Precompose comp name, or the name of a single "
-                                                      "duplicate.")] = None) -> models.LayersEdited:
-    """Duplicate, delete, reorder, split or precompose layers; precompose moves all attributes."""
-    if action == "split" and time is None:
-        raise ValueError("split needs a time")
-    if action == "reorder" and move_to is None:
-        raise ValueError("reorder needs move_to")
-    if action == "precompose" and not name:
-        raise ValueError("precompose needs a name")
-    args = {"comp": comp, "layers": layers, "action": action, "time": time, "move_to": move_to, "name": name}
+                                                      "duplicate.")] = None,
+        to_comp: Annotated[str | None, Field(description="Comp that copy puts the layers into, on top in their "
+                                                         "order.")] = None) -> models.LayersEdited:
+    """Duplicate, delete, reorder, split or precompose layers, or copy them into another comp with their keyframes,
+    effects and masks; precompose moves all attributes."""
+    given = {"time": time, "move_to": move_to, "name": name or None, "to_comp": to_comp or None}
+    reject_foreign(action, given, LAYER_EDIT_USES[action])
+    if action in LAYER_EDIT_NEEDS:
+        need(given[LAYER_EDIT_NEEDS[action]], LAYER_EDIT_NEEDS[action], action)
+    args = {"comp": comp, "layers": layers, "action": action, "time": time, "move_to": move_to, "name": name,
+            "to_comp": to_comp}
     return await scene("ae_layer_edit", project, args)
+
+
+@mcp.tool(annotations=DESTRUCTIVE)
+async def ae_layer_parts(
+        project: Project, comp: Comp, layer: models.Layer,
+        edits: Annotated[list[models.PartEdit], Field(min_length=1, description="Edits applied in order; each "
+                                                                                "path is looked up when its "
+                                                                                "edit runs.")]
+) -> models.PartsEdited:
+    """Remove, switch on or off, or move effects, masks, shape groups and text animators of a layer by path.
+    Returns each changed group's members in order."""
+    return await scene("ae_layer_parts", project, {"comp": comp, "layer": layer,
+                                                   "edits": [e.model_dump() for e in edits]})
 
 
 @mcp.tool(annotations=WRITES)
@@ -168,13 +223,24 @@ async def ae_text_set(
         justification: Annotated[Literal["left", "center", "right", "full"] | None,
                                  Field(description="Paragraph alignment.")] = None,
         box: Annotated[Annotated[list[float], Field(min_length=2, max_length=2)] | None,
-                       Field(description="Paragraph box size [width, height] in pixels.")] = None
+                       Field(description="Paragraph box size [width, height] in pixels.")] = None,
+        box_fit: Annotated[models.BoxFit | None, Field(description=models.BOX_FIT)] = None,
+        box_align: Annotated[models.BoxAlign | None, Field(description=models.BOX_ALIGN)] = None,
+        box_inset: Annotated[Annotated[float, Field(ge=0)] | None,
+                             Field(description="Pixels between a paragraph box and its text on every side.")] = None,
+        ranges: Annotated[list[models.TextRange], Field(
+            max_length=1000, description="Character ranges [start, end) styled after the whole text, in "
+                                         "order.")] = []
 ) -> models.TextChanged:
-    """Replace the source text and/or style of an existing text layer; its animators and keyframes stay."""
+    """Replace the source text and/or style of an existing text layer, and style character ranges; its animators
+    and keyframes stay. overflow is true when paragraph text does not fit its box."""
     style = {"text": text, "font": font, "size": size, "fill": fill, "stroke": stroke, "stroke_width": stroke_width,
-             "tracking": tracking, "leading": leading, "justification": justification, "box": box}
-    given(**style)
-    return await scene("ae_text_set", project, {"comp": comp, "layer": layer, **style})
+             "tracking": tracking, "leading": leading, "justification": justification, "box": box,
+             "box_fit": box_fit, "box_align": box_align, "box_inset": box_inset}
+    given(**style, ranges=ranges or None)
+    models.box_fit_check(box_fit, box_align)
+    return await scene("ae_text_set", project, {"comp": comp, "layer": layer, **style,
+                                                "ranges": [r.model_dump() for r in ranges]})
 
 
 @mcp.tool(annotations=WRITES)
@@ -229,6 +295,7 @@ async def ae_mask(
     keyframed path."""
     if mask is None and shape is None and not path_keys:
         raise ValueError("A new mask needs a shape or path_keys")
+    distinct_times("path_keys", path_keys)
     given(shape=shape, name=name, mode=mode, feather=feather, expansion=expansion, opacity=opacity, invert=invert,
           path_keys=path_keys or None)
     args = {"comp": comp, "layer": layer, "mask": mask, "name": name, "mode": mode, "feather": feather,
@@ -276,16 +343,29 @@ async def ae_markers(
                                                                "chapter.")] = [],
         grid: Annotated[BeatGrid | None, Field(description="One marker per beat from bpm and beats per "
                                                            "bar.")] = None,
+        onsets: Annotated[models.Onsets | None, Field(description="One marker where the level of an audio "
+                                                                  "file jumps, found with FFmpeg.")] = None,
+        cuts: Annotated[models.Cuts | None, Field(description="One marker where a video file cuts to a new shot, "
+                                                              "found with FFmpeg.")] = None,
         clear: Annotated[bool, Field(description="Remove the existing markers first.")] = False
 ) -> models.MarkerList:
-    """Set comp or layer markers and/or a beat grid. A call sets at most 5000 markers."""
-    if not markers and grid is None:
-        raise ValueError("Give markers or a beat grid")
+    """Set comp or layer markers, a beat grid and/or markers at an audio file's onsets or a video file's cuts. A
+    call sets at most 5000 markers."""
+    if not markers and grid is None and onsets is None and cuts is None:
+        raise ValueError("Give markers, a beat grid, onsets or cuts")
     if grid is not None and grid.end <= grid.start:
         raise ValueError("The beat grid end must be after start")
     listed = [m.model_dump() for m in markers]
     if grid is not None:
         listed += edit.beat_grid(grid.bpm, grid.beats_per_bar, grid.start, grid.end)
+    if onsets is not None:
+        found = await asyncio.to_thread(host.onsets, onsets.file, onsets.rise, onsets.floor, onsets.gap)
+        listed += [{"time": t + onsets.offset, "comment": onsets.comment, "duration": 0, "chapter": None}
+                   for t in found if t + onsets.offset >= 0]
+    if cuts is not None:
+        found = await asyncio.to_thread(host.cuts, cuts.file, cuts.threshold)
+        listed += [{"time": t + cuts.offset, "comment": cuts.comment, "duration": 0, "chapter": None}
+                   for t in found if t + cuts.offset >= 0]
     if len(listed) > host.MAX_MARKERS:
         raise ValueError(f"{len(listed)} markers in one call; the limit is {host.MAX_MARKERS}")
     return await scene("ae_markers", project, {"comp": comp, "layer": layer, "markers": listed, "clear": clear})

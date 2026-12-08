@@ -1,8 +1,9 @@
 # Troubleshooting
 
-## "After Effects is running with its UI (pid N); quit it first"
+## "After Effects (pid N) ran no script; close the dialog open in it"
 
-The server only drives a headless instance it starts. Quit the After Effects window, then call `ae_launch`.
+After Effects with its window runs no script while a dialog is open in it, such as an error or a settings
+dialog. Close the dialog in After Effects, then call again. Nothing ran, so the project is as it was.
 
 ## "After Effects (pid N) exited during the call"
 
@@ -29,9 +30,14 @@ The first form means the Apple Event call itself failed or timed out: the messag
 carries the errors the script reported, such as `No comp named X`. The project is reloaded from disk when it was
 open and had changed.
 
-## "The script saved no report" or "... holds an unreadable report"
+A typed tool whose script failed and whose project was reloaded as saved before the call ends with `outcome`
+`rejected` and `code` `AE_SCRIPT_REFUSED`, and its message ends with `the project was left as it was`. Every other
+script failure, and any `ae_script` failure, ends with `outcome` `unknown` and `next_action` `ae_inspect`: list the
+project and its render queue before calling again.
 
-The script ended without calling `caviReport`, or the saved project does not hold a complete report. For
+## "... wrote no report" or "... wrote an unreadable report"
+
+After Effects ended or failed before the runner wrote the report file, or the file is incomplete. For
 `ae_script`, call `caviReport(object)` once at the end; otherwise its last value becomes the report.
 
 ## "numbers must be finite"

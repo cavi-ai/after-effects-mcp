@@ -1,13 +1,14 @@
 """Editing helpers: project open/save, beat grids and single-frame renders through aerender."""
 
 import math
-import os
+import re
 import shutil
 import tempfile
 import time
 from pathlib import Path
 
 from cavi_mcp_core.proc import diagnostics, run_sync
+from cavi_mcp_core.workspace import remove_scratch
 
 from . import host
 
@@ -73,23 +74,14 @@ def to_png(source, destination):
         raise RuntimeError("Could not convert the frame to PNG: " + diagnostics(result))
 
 
-def project_op(args, target):
-    """Run ae_project.jsx; its report is saved in the project it names, or in a temporary one when refused."""
-    host.require_finite(args)
-    fallback = Path(tempfile.gettempdir()) / f"cavi-ae-project-{os.getpid()}.aep"
-    candidates = [p for p in (target, host.session.project, fallback) if p]
+def project_op(args):
+    """Run ae_project.jsx on the open project; it saves the project only to the path its action names."""
     with host.ACCESS:
-        before = {p: host.fingerprint(p) for p in candidates}
-        host.do_script(host.script_call(host.JSX / "ae_project.jsx", fallback,
-                                        {**args, "fallback": str(fallback)}), 300)
-        for path in candidates:
-            if host.fingerprint(path) not in (None, before[path]):
-                report = host.project_report(path)
-                if report.get("errors"):
-                    raise RuntimeError("After Effects script: " + "; ".join(map(str, report["errors"])))
-                host.session.project = Path(report["path"]) if report.get("path") else None
-                return report
-    raise RuntimeError(f"The project call saved no report; the open project is not {target}")
+        report = host.scripted(host.JSX / "ae_project.jsx", None, args, 300)
+    if report.get("errors"):
+        raise RuntimeError("After Effects script: " + "; ".join(map(str, report["errors"])))
+    host.session.project = Path(report["path"]) if report.get("path") else None
+    return report
 
 
 def encode_command(directory, movie, fps, codec, alpha):
@@ -105,20 +97,23 @@ def encode_command(directory, movie, fps, codec, alpha):
 MOVIE_CODECS = {".mp4": "h264", ".mov": "prores"}
 
 
-def fallback_movie(project, item):
-    """Make the movie of one queue output from saveFrameToPng frames and ffmpeg; returns its frame count."""
+def fallback_movie(project, item, entry):
+    """Make the movie of one queue entry's time span from saveFrameToPng frames and ffmpeg; returns its frame count."""
     movie = host.absolute(item["file"])
     codec = MOVIE_CODECS.get(movie.suffix.lower())
     if codec is None:
         raise RuntimeError(f"The fallback encodes .mp4 (H.264) or .mov (ProRes), not {movie.suffix}")
+    if entry["fps"] != entry["comp_fps"]:
+        raise RuntimeError(f"The fallback renders at the comp's {entry['comp_fps']:g} fps, not the entry's "
+                           f"{entry['fps']:g} fps")
     movie.parent.mkdir(parents=True, exist_ok=True)
     movie.unlink(missing_ok=True)
     work = Path(tempfile.mkdtemp(prefix="frames-", dir=movie.parent))
     try:
-        export_frames(project, item["comp"], work, 0, None, 1, False, movie, codec, item["frames"],
-                      frames=item["frames"])
+        export_frames(project, item["comp"], work, entry["span_start"], entry["span_duration"], 1, False, movie,
+                      codec, entry["frames"], frames=entry["frames"])
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        remove_scratch(work)
     return host.frame_count(movie)
 
 
@@ -131,15 +126,12 @@ def export_frames(project, comp, directory, start, duration, step, alpha, movie,
     directory.mkdir(parents=True, exist_ok=True)
     for old in directory.glob("frame_*.png"):
         old.unlink()
-    report = host.run_template("ae_frame_range", project, {
+    report = warmed("ae_frame_range", project, {
         "comp": comp, "directory": str(directory), "start": start, "duration": duration, "step": step,
-        "background": not alpha, "max_frames": max_frames, "frames": frames}, 3600)
+        "background": not alpha, "max_frames": max_frames, "frames": frames}, directory / ".cineware-warm.png", 3600)
     count = report["count"]
-    deadline = time.monotonic() + 60 + count
-    while time.monotonic() < deadline:
-        if len(list(directory.glob("frame_*.png"))) >= count:
-            break
-        time.sleep(0.25)
+    # Each PNG exists, empty, before After Effects writes its bytes.
+    appeared([directory / f"frame_{n:05d}.png" for n in range(1, count + 1)], 60 + count)
     written = sorted(directory.glob("frame_*.png"))
     if len(written) != count or any(f.stat().st_size == 0 for f in written):
         raise RuntimeError(f"After Effects wrote {len(written)} of {count} frames to {directory}")
@@ -159,24 +151,46 @@ def direct_frames(project, comp, frames, alpha):
     for frame in frames:
         Path(frame["file"]).unlink(missing_ok=True)
     try:
-        host.run_template("ae_frame_png", project, {"comp": comp, "frames": frames, "background": not alpha})
+        warmed("ae_frame_png", project, {"comp": comp, "frames": frames, "background": not alpha},
+               Path(frames[0]["file"]).with_name(".cineware-warm.png"))
     except RuntimeError as error:
         if "No comp named" in str(error):
             raise
         return False
-    deadline = time.monotonic() + 30
+    return appeared([Path(f["file"]) for f in frames], 30)
+
+
+def appeared(paths, seconds):
+    """True once every path is a non-empty file, waiting at most ``seconds``."""
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if all(Path(f["file"]).is_file() and Path(f["file"]).stat().st_size > 0 for f in frames):
+        if all(p.is_file() and p.stat().st_size > 0 for p in paths):
             return True
         time.sleep(0.25)
     return False
+
+
+def warmed(name, project, args, warm, timeout=300):
+    """Run the frame script ``name``; when it rendered only the Cineware warm-up frame to ``warm``, wait for that
+    frame, remove it and run the script again, which then renders the scene."""
+    report = host.run_template(name, project, {**args, "warm": str(warm)}, timeout)
+    if report.get("warming"):
+        appeared([warm], 60)
+        warm.unlink(missing_ok=True)
+        report = host.run_template(name, project, {**args, "warm": None}, timeout)
+    return report
+
+
+def frame_name(comp, index, time):
+    """The PNG name of the frame at position ``index`` of a call: unique per call, with no folder separator."""
+    return f"{re.sub(r'[/:\x00-\x1f]', '_', comp)}_{index + 1:02d}_{time:.3f}s.png"
 
 
 def render_frames(project, comp, times, directory, alpha=False, use_direct=True):
     """Render the frame at each time to ``directory`` as PNG through a temporary queue entry that is removed again; the comp background is composited in unless ``alpha``."""
     project, directory = host.absolute(project, ".aep"), host.absolute(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    direct = [{"time": t, "file": str(directory / f"{comp}_{t:g}s.png")} for t in times]
+    direct = [{"time": t, "file": str(directory / frame_name(comp, i, t))} for i, t in enumerate(times)]
     if use_direct and direct_frames(project, comp, direct, alpha):
         return direct
     work = Path(tempfile.mkdtemp(prefix="frames-", dir=directory))
@@ -201,12 +215,12 @@ def render_frames(project, comp, times, directory, alpha=False, use_direct=True)
             if len(made) != 1:
                 raise RuntimeError(f"aerender wrote {len(made)} frames for time {t} after {RENDER_ATTEMPTS} attempts; it "
                                    "exits without rendering when the Adobe Media Encoder service it launches fails")
-            png = directory / f"{comp}_{t:g}s.png"
+            png = directory / frame_name(comp, i, t)
             to_png(made[0], png)
             out.append({"time": t, "file": str(png)})
         return out
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        remove_scratch(work)
 
 
 def copy_footage(files, folder):
@@ -248,37 +262,52 @@ def collect(project, folder):
 
 
 def template_render(template, project, texts, footage, renders, discard):
-    """Open ``template``, apply the text and footage edits, save to ``project`` and aerender the named comps."""
-    project_op({"action": "open", "path": str(template), "discard": discard, "overwrite": False, "comps": []},
-               template)
+    """Open ``template``, apply the text and footage edits, save to ``project`` and aerender the named comps.
+
+    Returns the outputs and the text layers whose paragraph text does not fit its box.
+    """
+    project_op({"action": "open", "path": str(template), "discard": discard, "overwrite": False, "comps": []})
+    project_op({"action": "save_as", "path": str(project), "discard": False, "overwrite": True, "comps": []})
+    overflow = []
     for text in texts:
-        host.run_template("ae_text_set", project, text)
+        report = host.run_template("ae_text_set", project, text)
+        if report.get("overflow"):
+            overflow.append({"comp": report["comp"], "layer": report["layer"]})
     for item, file in footage.items():
         host.run_template("ae_footage_replace", project, {"item": item, "file": file})
     names = {r["comp"] for r in renders}
     queue = host.run_template("ae_inspect", project, {"scope": "queue", "comp": None})["queue"]
     off = [{"index": q["index"], "render": False, "label": None, "locked": False}
            for q in queue if q["comp"] not in names and q["render"]]
-    add = [{**r, "locked": False, "time_span": None, "output": None} for r in renders]
+    add = [{**r, "locked": False, "time_span": None, "output": None, "settings": None} for r in renders]
     host.run_template("ae_render_queue_set", project, {"add": add, "update": off, "clear": True})
-    comps = {c["name"]: c for c in host.run_template("ae_inspect", project, {"scope": "project", "comp": None})["comps"]}
-    outputs = [{"comp": r["comp"], "file": r["file"], "frames": round(comps[r["comp"]]["duration"] * comps[r["comp"]]["fps"])}
-               for r in renders]
-    return render_outputs(project, outputs, renders[0]["render_settings"], renders[0]["output_module"])["outputs"]
+    outputs = [{"comp": r["comp"], "file": r["file"], "frames": None} for r in renders]
+    return render_outputs(project, outputs)["outputs"], overflow
 
 
-def render_outputs(project, outputs, settings, module):
-    """aerender the queue; an output it leaves missing or short is made from saveFrameToPng frames and ffmpeg."""
-    report = host.render_queue(project, outputs, settings, module)
-    for item, made in zip(outputs, report["outputs"], strict=True):
-        if made["frames"] == item["frames"]:
+def render_outputs(project, outputs):
+    """aerender the queue; a short output is rendered once more by itself, then from saveFrameToPng frames and ffmpeg."""
+    report = host.render_queue(project, outputs)
+    for entry, made in zip(report["entries"], report["outputs"], strict=True):
+        if made["frames"] == entry["frames"]:
+            continue
+        # aerender can exit 0 after a crash mid-queue; a short output renders once more with its entry's settings.
+        made["rerendered"] = True
+        host.discard(made["file"])
+        try:
+            host.aerender("-project", report["project"], "-rqindex", str(entry["index"]))
+        except RuntimeError as error:
+            report["failure"] = str(error)
+        made["frames"] = host.written(made["file"], report["since"], entry["fps"])
+    for item, entry, made in zip(outputs, report["entries"], report["outputs"], strict=True):
+        if made["frames"] == entry["frames"]:
             continue
         try:
-            made["frames"] = fallback_movie(project, item)
+            made["frames"] = fallback_movie(project, item, entry)
         except (RuntimeError, ValueError) as error:
-            raise RuntimeError(f"{item['comp']}: aerender left {made['frames']} of {item['frames']} frames "
+            raise RuntimeError(f"{item['comp']}: aerender left {made['frames']} of {entry['frames']} frames "
                                f"({report['failure'] or 'no error'}); the fallback failed: {error}") from error
         made["path"] = "saveFrameToPng"
-        if made["frames"] != item["frames"]:
-            raise RuntimeError(f"{item['comp']}: the fallback wrote {made['frames']} of {item['frames']} frames")
+        if made["frames"] != entry["frames"]:
+            raise RuntimeError(f"{item['comp']}: the fallback wrote {made['frames']} of {entry['frames']} frames")
     return {"project": report["project"], "outputs": report["outputs"]}
