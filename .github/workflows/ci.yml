@@ -61,7 +61,7 @@ jobs:
             | sed -E 's/.*#([0-9a-f]{40})\)$/\1/')
           echo "MCPEVAL_SOURCE_REVISION=$revision" >> "$GITHUB_ENV"
       - run: uv run --locked python evals/probe.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: forgejo/upload-artifact@cb8afe72b42edc798abfb8fcb556cf660d894245 # v5
         if: always()
         with:
           name: mcp-eval-reports
