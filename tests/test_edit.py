@@ -2,9 +2,11 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 from cavi_after_effects_mcp import edit, host
 from cavi_after_effects_mcp.models import MaskShape, PathShape
@@ -154,10 +156,259 @@ class EncodeFramesTest(unittest.TestCase):
             self.assertEqual((codec, int(width), int(height), int(frames)), ("prores", 21, 11, 3))
 
 
+class FrameNameTest(unittest.TestCase):
+    def test_each_time_gets_its_own_file_in_the_folder(self):
+        def application(name, project, args, timeout=300):
+            for frame in args["frames"]:
+                png(Path(frame["file"]), 4, 4)
+            return {"errors": []}
+
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "frames"
+            with mock.patch.object(host, "run_template", application):
+                frames = edit.render_frames(Path(folder) / "p.aep", "A/B", [1.0, 1.0000001, 1.5], directory)
+            files = [Path(f["file"]) for f in frames]
+            self.assertEqual(len(set(files)), 3)
+            self.assertEqual({f.parent for f in files}, {directory})
+            self.assertTrue(all(f.is_file() for f in files))
+
+    def test_the_render_scratch_folder_is_removed_with_a_read_only_folder_in_it(self):
+        def application(name, project, args, timeout=300):
+            return {"enabled": []}
+
+        def aerender(*args):
+            for work in directory.glob("frames-*"):
+                locked = work / "cache"
+                locked.mkdir(exist_ok=True)
+                (locked / "entry").touch()
+                locked.chmod(0o500)
+
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "frames"
+            with (mock.patch.object(host, "run_template", application), mock.patch.object(host, "aerender", aerender),
+                  mock.patch.object(edit, "RENDER_RETRY_SECONDS", 0)):
+                with self.assertRaisesRegex(RuntimeError, "aerender wrote 0 frames"):
+                    edit.render_frames(Path(folder) / "p.aep", "A", [1.0], directory, use_direct=False)
+            self.assertEqual(list(directory.glob("frames-*")), [])
+
+
+class DirectFramesTest(unittest.TestCase):
+    def test_a_missing_comp_is_raised_and_aerender_is_not_called(self):
+        def application(name, project, args, timeout=300):
+            if name != "ae_frame_png":
+                raise AssertionError(name)
+            raise RuntimeError("After Effects script: No comp named Shot")
+
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "frames"
+            aerender = mock.Mock()
+            with (mock.patch.object(host, "run_template", application),
+                  mock.patch.object(host, "aerender", aerender)):
+                with self.assertRaisesRegex(RuntimeError, "No comp named"):
+                    edit.render_frames(Path(folder) / "p.aep", "Shot", [1.0], directory)
+            aerender.assert_not_called()
+
+    def test_any_other_direct_error_falls_through_to_aerender(self):
+        def application(name, project, args, timeout=300):
+            if name == "ae_frame_png":
+                raise RuntimeError("After Effects script: saveFrameToPng failed")
+            return {"enabled": []}
+
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "frames"
+            aerender = mock.Mock()
+            with (mock.patch.object(host, "run_template", application),
+                  mock.patch.object(host, "aerender", aerender),
+                  mock.patch.object(edit, "RENDER_RETRY_SECONDS", 0)):
+                with self.assertRaisesRegex(RuntimeError, "aerender wrote 0 frames"):
+                    edit.render_frames(Path(folder) / "p.aep", "A", [1.0], directory)
+            self.assertEqual(aerender.call_count, edit.RENDER_ATTEMPTS)
+
+    def test_cavi_comp_still_fails_with_no_comp_named(self):
+        lib = (host.JSX / "lib.jsx").read_text()
+        start = lib.index("function caviComp(")
+        body = lib[start:lib.index("\n}\n", start)]
+        self.assertIn("No comp named ", body)
+
+
+class ExportFramesTest(unittest.TestCase):
+    def test_frames_created_empty_and_written_later_are_returned(self):
+        """After Effects creates each PNG before it writes its bytes."""
+        fills = []
+
+        def application(name, project, args, timeout=300):
+            files = [Path(args["directory"]) / f"frame_{n:05d}.png" for n in range(1, 4)]
+            for f in files:
+                f.touch()
+            fills.append(threading.Timer(0.5, lambda: [png(f, 4, 4) for f in files]))
+            fills[-1].start()
+            return {"count": 3, "fps": 30, "errors": []}
+
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "frames"
+            try:
+                with mock.patch.object(host, "run_template", application):
+                    result = edit.export_frames(Path(folder) / "p.aep", "A", directory, 0, None, 1, False, None,
+                                                "h264", 10)
+            finally:
+                for fill in fills:
+                    fill.join()
+            self.assertEqual(result["frames"], 3)
+            self.assertEqual(result["last"], str(directory / "frame_00003.png"))
+
+
+class WarmedTest(unittest.TestCase):
+    def test_a_warming_report_waits_for_bytes_then_runs_the_script_again(self):
+        """The warm file stays empty until its bytes arrive; the second call has no warm path."""
+        order = []
+        calls = []
+        fills = []
+
+        def application(name, project, args, timeout=300):
+            calls.append((name, project, args, timeout))
+            if args["warm"] is not None:
+                warm = Path(args["warm"])
+                warm.touch()
+
+                def fill():
+                    order.append("filled")
+                    warm.write_bytes(b"png")
+
+                fills.append(threading.Timer(0.5, fill))
+                fills[-1].start()
+                return {"warming": True, "errors": []}
+            order.append("second")
+            return {"errors": [], "frames": 1}
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            warm = root / ".cineware-warm.png"
+            project = root / "p.aep"
+            sent = {"comp": "A", "frames": [{"time": 1.0, "file": str(root / "a.png")}]}
+            try:
+                with mock.patch.object(host, "run_template", application):
+                    report = edit.warmed("ae_frame_png", project, sent, warm, 40)
+            finally:
+                for fill in fills:
+                    fill.join()
+            self.assertEqual(order, ["filled", "second"])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][0], "ae_frame_png")
+            self.assertEqual(calls[0][1], project)
+            self.assertEqual(calls[0][2], {**sent, "warm": str(warm)})
+            self.assertEqual(calls[0][3], 40)
+            self.assertIsNone(calls[1][2]["warm"])
+            self.assertEqual(calls[1], ("ae_frame_png", project, {**sent, "warm": None}, 40))
+            self.assertEqual(report, {"errors": [], "frames": 1})
+            self.assertFalse(warm.exists())
+
+    def test_a_report_without_warming_runs_the_script_once(self):
+        calls = []
+
+        def application(name, project, args, timeout=300):
+            calls.append((name, project, args, timeout))
+            return {"errors": [], "frames": 2}
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            warm = root / ".cineware-warm.png"
+            project = root / "p.aep"
+            sent = {"comp": "A"}
+            with mock.patch.object(host, "run_template", application):
+                report = edit.warmed("ae_frame_range", project, sent, warm)
+            self.assertEqual(calls, [("ae_frame_range", project, {**sent, "warm": str(warm)}, 300)])
+            self.assertEqual(report, {"errors": [], "frames": 2})
+            self.assertFalse(warm.exists())
+
+
 class FallbackMovieTest(unittest.TestCase):
     def test_a_format_ffmpeg_cannot_make_from_frames_is_refused_before_any_work(self):
         with tempfile.TemporaryDirectory() as folder:
             movie = Path(folder) / "out.avi"
             with self.assertRaisesRegex(RuntimeError, r"\.mp4 \(H\.264\) or \.mov \(ProRes\), not \.avi"):
-                edit.fallback_movie(Path(folder) / "x.aep", {"comp": "a", "file": str(movie), "frames": 3})
+                edit.fallback_movie(Path(folder) / "x.aep", {"comp": "a", "file": str(movie), "frames": 3},
+                                    {"span_start": 0, "span_duration": 0.1, "fps": 30, "comp_fps": 30, "frames": 3})
             self.assertEqual(list(Path(folder).iterdir()), [])
+
+
+class RenderOutputsTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.project = self.root / "p.aep"
+        self.project.write_bytes(b"RIFX")
+        self.movie = self.root / "work.mov"
+        self.entry = {"index": 4, "comp": "R", "file": str(self.movie), "render": True, "span_start": 0.0,
+                      "span_duration": 0.5, "fps": 30, "comp_fps": 30, "frames": 15}
+        self.output = {"comp": "R", "file": str(self.movie), "frames": None}
+
+    def render(self, counts, fallback):
+        calls = []
+
+        def queue(name, project, args, timeout=300):
+            return {"queue": [self.entry], "errors": []}
+
+        def aerender(*args):
+            calls.append(args)
+
+        with (mock.patch.object(host, "run_template", queue), mock.patch.object(host, "aerender", aerender),
+              mock.patch.object(host, "written", side_effect=counts),
+              mock.patch.object(edit, "fallback_movie", fallback)):
+            result = edit.render_outputs(self.project, [self.output])
+        return result, calls
+
+    def made(self, frames, rerendered, path):
+        return {"comp": "R", "file": str(self.movie), "frames": frames, "rerendered": rerendered, "path": path}
+
+    def test_a_complete_count_stays_on_aerender(self):
+        fallback = mock.Mock(side_effect=AssertionError("fallback ran"))
+        result, calls = self.render([15], fallback)
+        fallback.assert_not_called()
+        self.assertEqual(calls, [("-project", str(self.project))])
+        self.assertEqual(result, {"project": str(self.project), "outputs": [self.made(15, False, "aerender")]})
+
+    def test_a_short_count_renders_that_entry_again(self):
+        fallback = mock.Mock(side_effect=AssertionError("fallback ran"))
+        result, calls = self.render([5, 15], fallback)
+        fallback.assert_not_called()
+        self.assertEqual(calls, [("-project", str(self.project)),
+                                 ("-project", str(self.project), "-rqindex", "4")])
+        self.assertEqual(result, {"project": str(self.project), "outputs": [self.made(15, True, "aerender")]})
+
+    def test_a_count_still_short_uses_save_frame_to_png(self):
+        fallback = mock.Mock(return_value=15)
+        result, calls = self.render([5, 5], fallback)
+        fallback.assert_called_once_with(self.project, self.output, self.entry)
+        self.assertEqual(calls[1], ("-project", str(self.project), "-rqindex", "4"))
+        self.assertEqual(result, {"project": str(self.project), "outputs": [self.made(15, True, "saveFrameToPng")]})
+
+    def test_a_fallback_error_names_the_frames_aerender_left(self):
+        def fallback(*args):
+            raise RuntimeError("encoder broke")
+
+        with self.assertRaisesRegex(RuntimeError, r"^R: aerender left 5 of 15 frames \(no error\); "
+                                    r"the fallback failed: encoder broke$"):
+            self.render([5, 5], fallback)
+
+    def test_retries_all_short_outputs_before_fallback_failure(self):
+        second = {**self.entry, "index": 5, "comp": "S", "file": str(self.root / "second.mov")}
+        outputs = [self.output, {"comp": "S", "file": second["file"], "frames": None}]
+        made = [{"file": entry["file"], "frames": 5} for entry in (self.entry, second)]
+        report = {"project": str(self.project), "entries": [self.entry, second], "outputs": made,
+                  "since": 0, "failure": None}
+        calls = []
+
+        def fallback(*args):
+            calls.append("fallback")
+            raise RuntimeError("encoder broke")
+
+        with (mock.patch.object(host, "render_queue", return_value=report),
+              mock.patch.object(host, "discard"),
+              mock.patch.object(host, "aerender", side_effect=lambda *args: calls.append(args)),
+              mock.patch.object(host, "written", side_effect=[5, 15]),
+              mock.patch.object(edit, "fallback_movie", side_effect=fallback),
+              self.assertRaisesRegex(RuntimeError, "encoder broke")):
+            edit.render_outputs(self.project, outputs)
+        self.assertEqual(calls, [("-project", str(self.project), "-rqindex", "4"),
+                                 ("-project", str(self.project), "-rqindex", "5"), "fallback"])

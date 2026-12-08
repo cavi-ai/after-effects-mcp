@@ -7,7 +7,7 @@ from cavi_mcp_core.server import READ_ONLY, WRITES
 from pydantic import Field
 
 from .. import edit, host, models
-from ..app import Comp, Project, given, mcp, scene
+from ..app import Comp, Project, distinct_times, given, mcp, scene
 from ..models import Ease, ExpressionPreset, Keyframe
 
 
@@ -30,10 +30,28 @@ async def ae_keyframes(
         remove: Annotated[Literal["all"] | Annotated[list[float], Field(min_length=2, max_length=2)] | None,
                           Field(description="Drop all keys, or those in [start, end] seconds.")] = None
 ) -> models.Keyframed:
-    """Set keyframes, an expression or an expression preset on a layer property. Without keyframes, easy_ease,
-    ease, hold, spatial and rove restyle the existing keys."""
+    """Set keyframes, an expression or an expression preset on a layer property. A key's ease_in_axes and
+    ease_out_axes set one ease per axis; ease_in and ease_out still apply to every axis. in_tangent and
+    out_tangent set spatial tangents. Without keyframes, easy_ease, ease, hold, spatial and rove restyle
+    the existing keys."""
     if expression is not None and preset is not None:
         raise ValueError("Give an expression or a preset, not both")
+    distinct_times("keyframes", keyframes)
+    for key in keyframes:
+        if key.ease_in is not None and key.ease_in_axes is not None:
+            raise ValueError("ease_in or ease_in_axes, not both")
+        if key.ease_out is not None and key.ease_out_axes is not None:
+            raise ValueError("ease_out or ease_out_axes, not both")
+        if key.ease_in_axes is not None and not 1 <= len(key.ease_in_axes) <= 3:
+            raise ValueError(f"ease_in_axes needs 1, 2 or 3 eases, not {len(key.ease_in_axes)}")
+        if key.ease_out_axes is not None and not 1 <= len(key.ease_out_axes) <= 3:
+            raise ValueError(f"ease_out_axes needs 1, 2 or 3 eases, not {len(key.ease_out_axes)}")
+        if spatial == "linear" and (key.in_tangent is not None or key.out_tangent is not None):
+            raise ValueError("in_tangent and out_tangent cannot be set with spatial linear")
+        if key.in_tangent is not None and not 2 <= len(key.in_tangent) <= 3:
+            raise ValueError(f"in_tangent needs 2 or 3 values, not {len(key.in_tangent)}")
+        if key.out_tangent is not None and not 2 <= len(key.out_tangent) <= 3:
+            raise ValueError(f"out_tangent needs 2 or 3 values, not {len(key.out_tangent)}")
     if easy_ease and ease is None:
         ease = Ease(speed=0, influence=33.333)
     restyle = hold or spatial is not None or rove or (ease is not None and not keyframes)
@@ -63,8 +81,11 @@ async def ae_expressions(
 async def ae_effect_add(
         project: Project, comp: Comp, layer: models.Layer,
         match_name: Annotated[str, Field(description="Effect matchName, as ae_effects lists it.")],
-        params: Annotated[dict[str, Any] | None, Field(description="Parameter values by name or "
-                                                                   "matchName.")] = None,
+        params: Annotated[dict[str, Any] | None, Field(description="Parameter values by name or matchName; a "
+                                                                   "menu takes its item text or 1-based "
+                                                                   "index, and a layer parameter its layer "
+                                                                   "index or {layer, stage} (" + models.STAGE +
+                                                                   ").")] = None,
         name: Annotated[str | None, Field(description="Name for the effect instance.")] = None
 ) -> models.EffectAdded:
     """Add an effect by matchName (e.g. ADBE Glo2) and set parameters by name or matchName."""
@@ -94,6 +115,7 @@ async def ae_text_animator(
         scale: Annotated[models.Vector | None, Field(description="Animated scale in percent.")] = None,
         blur: Annotated[models.Vector | None, Field(description="Animated blur.")] = None,
         rotation: Annotated[float | None, Field(description="Animated rotation in degrees.")] = None,
+        font_axes: Annotated[models.FontAxes | None, Field(description=models.FONT_AXES)] = None,
         start: Annotated[float, Field(ge=0, description="When the range selector starts opening, comp "
                                                         "seconds.")] = 0,
         duration: Annotated[float, Field(gt=0, description="How long it takes to open, in seconds.")] = 1,
@@ -104,9 +126,9 @@ async def ae_text_animator(
         path: Annotated[models.TextPath | None, Field(description="Text on a path from a layer mask.")] = None
 ) -> models.TextAnimated:
     """Add a text animator whose range selector opens over the text, or full animators with several selectors
-    (range, wiggly, expression), and/or put the text on a mask path."""
+    (range, wiggly, expression), and/or put the text on a mask path. Animators can drive variable font axes."""
     properties = {"opacity": opacity, "position": position, "tracking": tracking, "scale": scale,
-                  "blur": blur, "rotation": rotation}
+                  "blur": blur, "rotation": rotation, "font_axes": font_axes}
     listed = [a.model_dump() for a in animators]
     if not listed and any(v is not None for v in properties.values()):
         listed = [{"name": name, "properties": properties, "selectors": [
@@ -142,9 +164,11 @@ async def ae_audio(
                          Field(description="Static level in dB, one value or [left, right].")] = None,
         level_keys: Annotated[list[Keyframe], Field(description="Keyed levels in dB.")] = [],
         fade_in: Annotated[Annotated[float, Field(gt=0)] | None,
-                           Field(description="Fade in from -100 dB, in seconds.")] = None,
+                           Field(description="Fade in from -100 dB, in seconds; the gain rises linearly in "
+                                             "amplitude, -6 dB at the midpoint.")] = None,
         fade_out: Annotated[Annotated[float, Field(gt=0)] | None,
-                            Field(description="Fade out to -100 dB, in seconds.")] = None,
+                            Field(description="Fade out to -100 dB, in seconds, mirroring fade_in. fade_in and "
+                                              "fade_out together may not exceed the layer's duration.")] = None,
         convert_to_keyframes: Annotated[bool, Field(description="Refused: exits headless After "
                                                                 "Effects.")] = False
 ) -> models.AudioSet:
@@ -155,6 +179,7 @@ async def ae_audio(
     given(enabled=enabled, level=level, level_keys=level_keys or None, fade_in=fade_in, fade_out=fade_out)
     if level is not None and level_keys:
         raise ValueError("Give level or level_keys, not both")
+    distinct_times("level_keys", level_keys)
 
     def both(value):
         return [value, value] if isinstance(value, int | float) else value
@@ -183,6 +208,7 @@ async def ae_time(
           frame_blending=frame_blending)
     if freeze_at is not None and remap_keys:
         raise ValueError("Give freeze_at or remap_keys, not both")
+    distinct_times("remap_keys", remap_keys)
     args = {"comp": comp, "layer": layer, "time_remap": time_remap, "remap_keys": [k.model_dump() for k in remap_keys],
             "freeze_at": freeze_at, "reverse": reverse, "frame_blending": frame_blending}
     return await scene("ae_time", project, args)
@@ -197,9 +223,15 @@ async def ae_properties(
         max_nodes: Annotated[int, Field(ge=1, le=5000, description="Most properties to return.")] = 1000,
         time: Annotated[Annotated[float, Field(ge=0)] | None,
                         Field(description="Comp seconds to read animated values at, expressions "
-                                          "evaluated.")] = None
+                                          "evaluated.")] = None,
+        keyframes: Annotated[bool, Field(description="List each animated property's keys (up to 1000): time, "
+                                                     "value, in and out interpolation, ease_in and ease_out of the "
+                                                     "first axis, ease_in_axes and ease_out_axes for every axis, "
+                                                     "and spatial tangents, continuity and roving on spatial "
+                                                     "properties.")] = False
 ) -> models.Properties:
     """Read a layer's properties as {path, match name, value, key count, expression}; values are the stored
-    ones unless time is given."""
+    ones unless time is given. With keyframes, each animated property also lists its keys in the form
+    ae_keyframes takes, including per-axis ease and spatial tangents."""
     return await scene("ae_properties", project, {"comp": comp, "layer": layer, "path": path, "depth": depth,
-                                                  "max_nodes": max_nodes, "time": time}, 120)
+                                                  "max_nodes": max_nodes, "time": time, "keyframes": keyframes}, 120)

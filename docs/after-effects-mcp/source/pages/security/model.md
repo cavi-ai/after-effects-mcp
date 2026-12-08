@@ -17,13 +17,15 @@ folders. They are not confined to a workspace. Relative paths are refused. `afte
 exception: its recipe and output directory must stay inside `CAVI_ADOBE_WORKSPACE`, it writes only to a new
 directory, and it checks that no input changed while the render ran.
 
-Scripts cannot write files while After Effects runs headless, so each call's report travels inside the saved
-project (a folder item named `cavi-report`). Call reports are not sent anywhere.
+Each call's report is a JSON file in a new private temporary directory, read by the server and deleted with
+the directory when the call ends. Call reports are not sent anywhere.
 
 ## Applications
 
-The server starts one headless After Effects (`-noui`) and never attaches to a window you have open. It
-does not start any other Adobe application. `aerender`, which After Effects' own render path launches, may start
+The server starts one headless After Effects (`-noui`) when no After Effects runs. When After Effects is
+running with its window, the server runs its scripts there, in the project open in that window: a call that
+targets another project opens it, and is refused while the open project has unsaved changes. It does not start
+any other Adobe application. `aerender`, which After Effects' own render path launches, may start
 its helper services.
 
 ## No background activity

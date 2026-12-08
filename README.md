@@ -1,14 +1,14 @@
 # Cavi After Effects MCP
 
+## Make an entrance.
+
 ![An illustrated red panda conducting a luminous animated sculpture](https://raw.githubusercontent.com/cavi-ai/after-effects-mcp/main/assets/after-effects-mcp-hero.png)
 
-## Make an entrance.
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![PyPI weekly downloads](https://img.shields.io/pypi/dw/cavi-after-effects-mcp?label=PyPI%20downloads%2Fweek)](https://pypi.org/project/cavi-after-effects-mcp/)
 
 Turn a direction into motion with an animation partner in After Effects. Build compositions with text, shapes and layers, animate them with keyframes, review frames and render the result. Your work is saved in an editable After Effects project.
 
-The server runs After Effects without its UI on macOS. Bring your own licensed application.
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![PyPI weekly downloads](https://img.shields.io/pypi/dw/cavi-after-effects-mcp?label=PyPI%20downloads%2Fweek)](https://pypi.org/project/cavi-after-effects-mcp/)
+The server runs After Effects without its UI on macOS, or works in the After Effects window you have open. Bring your own licensed application.
 
 ## Install
 
@@ -46,9 +46,19 @@ This example adds an animated lower third over a shot and saves the composition 
 
 ## What you can do
 
-- Create and inspect projects, compositions and layers.
-- Add text, shapes and masks, then animate properties with keyframes.
-- Review frames and render saved compositions.
+- Create and inspect projects, compositions and layers, including a comp built from a clip and the keyframes
+  already on a layer.
+- Add text, shapes and masks, style text by character range, fit paragraph text to its box, then animate
+  properties with keyframes, expressions, Expression Controls and text animators.
+- Add effects by match name, remap and freeze time, set audio levels and fades, and copy layers between comps.
+- Cut an edit: sequence clips with crossfades, wipes and dips, and set markers on a beat grid, at audio onsets
+  or at a video's cuts.
+- Work in 3D with cameras, orbit rigs, lights, environment lights, materials, extruded text and shapes,
+  parametric meshes and Cinema 4D scenes.
+- Fill templates: set text and swap footage by layer name, import an `.aep`, build Essential Graphics and media
+  replacement controls, list the fonts a project uses and replace a missing one.
+- Run several edits as one batch that saves once and rolls back together.
+- Review frames as images, render saved compositions, and run long renders in the background with progress.
 
 See the [tool reference](docs/after-effects-mcp/source/pages/reference/tools.md) for operations and parameters, [measured behavior](docs/after-effects-mcp/source/pages/reference/behavior-notes.md) for supported behavior, and the [rendering guide](docs/after-effects-mcp/source/pages/guides/rendering.md) for delivery.
 
@@ -59,10 +69,12 @@ The documentation source is in `docs/after-effects-mcp/source`:
 - [Overview](docs/after-effects-mcp/source/pages/introduction/overview.md) and
   [setup](docs/after-effects-mcp/source/pages/guides/setup.md)
 - Guides: [your first comp](docs/after-effects-mcp/source/pages/guides/first-comp.md),
+  [building and animating](docs/after-effects-mcp/source/pages/guides/building-and-animating.md),
   [templates and Essential Graphics](docs/after-effects-mcp/source/pages/guides/templates-and-essential-graphics.md),
   [rendering and the fallback](docs/after-effects-mcp/source/pages/guides/rendering.md) and
   [troubleshooting](docs/after-effects-mcp/source/pages/guides/troubleshooting.md)
 - Reference: [tools](docs/after-effects-mcp/source/pages/reference/tools.md),
+  [results and errors](docs/after-effects-mcp/source/pages/reference/results-and-errors.md),
   [configuration](docs/after-effects-mcp/source/pages/reference/configuration.md),
   [measured behavior](docs/after-effects-mcp/source/pages/reference/behavior-notes.md) and
   [testing and evaluation](docs/after-effects-mcp/source/pages/reference/testing.md)

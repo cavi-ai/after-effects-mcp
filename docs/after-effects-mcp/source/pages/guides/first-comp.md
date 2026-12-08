@@ -5,14 +5,16 @@ an accent line grows, and two lines of text rise in. Every path is absolute; rep
 you own. The shot is `examples/first-result/media/aisle.mp4` in the repository, and the calls are the ones
 `examples/first-result/run.py` makes.
 
-## 1. Create the comp
+## 1. Create the project and the comp
 
 ```json
+{"tool": "ae_project", "arguments": {"action": "new", "path": "/path/to/title.aep", "overwrite": true}}
 {"tool": "ae_comp_new", "arguments": {"project": "/path/to/title.aep", "name": "Title", "width": 1280,
  "height": 720, "duration": 3.5, "fps": 24, "background": [0.02, 0.02, 0.06], "replace": true}}
 ```
 
-The project is created and saved on the first call. `background` is RGB from 0 to 1.
+`ae_project` `new` saves an empty project at the path; every later call saves to it. `background` is RGB from 0
+to 1.
 
 ## 2. Add the shot and push in
 
@@ -61,7 +63,9 @@ size 28, fades in the same way from 0.9 seconds.
  "directory": "/path/to/frames"}}
 ```
 
-The result lists `Title_0.5s.png`, `Title_1s.png` and `Title_2.5s.png`. At 0.5 seconds the bar is sliding in;
+The result lists `Title_01_0.500s.png`, `Title_02_1.000s.png` and `Title_03_2.500s.png`: the comp name with `/`
+and `:` replaced, the position of the time in `times`, and the time, and carries the three frames as images. At
+0.5 seconds the bar is sliding in;
 at 1 second the headline is rising in and the second line has started; at 2.5 seconds the title is complete.
 
 ## Next

@@ -2,13 +2,8 @@
 
 from typing import Annotated, Any, Literal
 
+from cavi_mcp_core.contracts import Result
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-
-class Result(BaseModel):
-    """A tool result; fields beyond the declared ones are kept."""
-
-    model_config = ConfigDict(extra="allow", populate_by_name=True)
 
 
 class Model(BaseModel):
@@ -17,6 +12,18 @@ class Model(BaseModel):
 
 Color = Annotated[list[float], Field(min_length=3, max_length=3, description="RGB, 0 to 1")]
 Layer = Annotated[int | str, Field(description="Layer index (1-based) or name")]
+BoxFit = Literal["none", "cursor", "bounds", "baseline"]
+BOX_FIT = ("Grow a paragraph box down to fit its text, measured to the cursor height, the glyph bounds or the last "
+           "baseline (After Effects 24.6+).")
+BoxAlign = Literal["top", "center", "bottom", "justify"]
+BOX_ALIGN = "Vertical alignment of the text in its paragraph box (After Effects 24.6+)."
+
+
+def box_fit_check(fit, align):
+    """Refuse a box fit that After Effects would switch off: it grows a box only when the text sits at its top."""
+    # The document case is caviBoxCanGrow, after the text's alignment is applied.
+    if fit not in (None, "none") and align not in (None, "top"):
+        raise ValueError(f"box_fit grows a box only with box_align top, not {align}")
 Vector = Annotated[list[float], Field(min_length=2, max_length=3)]
 
 
@@ -40,6 +47,16 @@ class Keyframe(Model):
     value: Any
     ease_in: Ease | None = None
     ease_out: Ease | None = None
+    ease_in_axes: list[Ease] | None = Field(None, min_length=1, max_length=3,
+                                             description="One temporal ease per axis; omit and ease_in applies "
+                                                         "to every axis")
+    ease_out_axes: list[Ease] | None = Field(None, min_length=1, max_length=3,
+                                              description="One temporal ease per axis; omit and ease_out applies "
+                                                          "to every axis")
+    in_tangent: list[float] | None = Field(None, min_length=2, max_length=3,
+                                            description="Incoming spatial tangent; 2 or 3 values")
+    out_tangent: list[float] | None = Field(None, min_length=2, max_length=3,
+                                             description="Outgoing spatial tangent; 2 or 3 values")
     interpolation: Literal["linear", "bezier", "hold"] | None = None
 
 
@@ -48,9 +65,52 @@ class TrackMatte(Model):
     type: Literal["alpha", "alpha_inverted", "luma", "luma_inverted"] = "alpha"
 
 
+class MeshOptions(Model):
+    """Mesh Options of a parametric mesh layer; each mesh type takes its own subset."""
+    width: float | None = Field(None, gt=0, description="cube, plane")
+    height: float | None = Field(None, gt=0, description="cube, cone, cylinder")
+    depth: float | None = Field(None, gt=0, description="cube")
+    length: float | None = Field(None, gt=0, description="plane")
+    radius: float | None = Field(None, gt=0, description="sphere, cylinder")
+    top_radius: float | None = Field(None, ge=0, description="cone")
+    bottom_radius: float | None = Field(None, ge=0, description="cone")
+    ring_radius: float | None = Field(None, gt=0, description="torus")
+    pipe_radius: float | None = Field(None, gt=0, description="torus")
+    corner_radius: float | None = Field(None, ge=0, description="plane")
+    sides: int | None = Field(None, ge=3, description="sphere, cone, cylinder")
+    ring_sides: int | None = Field(None, ge=3, description="torus")
+    pipe_sides: int | None = Field(None, ge=3, description="torus")
+    corner_sides: int | None = Field(None, ge=1, description="plane")
+    top_cap: bool | None = Field(None, description="cone, cylinder")
+    bottom_cap: bool | None = Field(None, description="cone, cylinder")
+    caps: bool | None = Field(None, description="torus")
+    slice_caps: bool | None = Field(None, description="sphere, cone, cylinder")
+    slice_start: float | None = Field(None, description="Degrees; sphere, cone, cylinder, torus")
+    slice_end: float | None = Field(None, description="Degrees; sphere, cone, cylinder, torus")
+    invert_slice: bool | None = Field(None, description="sphere, cone, cylinder, torus")
+    smoothing_angle: float | None = Field(None, ge=0, description="Degrees; all but plane")
+
+
+class BevelOptions(Model):
+    """Bevel Options of a cube, cylinder (radius, sides) or cone (top and bottom) mesh layer."""
+    radius: float | None = Field(None, ge=0)
+    sides: int | None = Field(None, ge=1)
+    top_radius: float | None = Field(None, ge=0)
+    top_sides: int | None = Field(None, ge=1)
+    bottom_radius: float | None = Field(None, ge=0)
+    bottom_sides: int | None = Field(None, ge=1)
+
+
+MESH = "Parametric mesh layers: Mesh Options (After Effects 26.3+)."
+BEVEL = "Parametric cube, cylinder and cone layers: Bevel Options (After Effects 26.3+)."
+STAGE = ("layer by index or name; stage source, masks or effects: the layer before masks and effects, with masks, "
+         "or with masks and effects; After Effects 26.5+")
+
+
 class LayerSpec(Model):
     comp: str = Field(min_length=1)
-    kind: Literal["solid", "text", "footage", "shape_rect", "null", "camera", "light", "adjustment", "model", "comp"]
+    kind: Literal["solid", "text", "footage", "shape_rect", "null", "camera", "light", "adjustment", "model", "comp",
+                  "mesh"]
     name: str = Field(min_length=1)
     color: Color = [0, 0, 0]
     width: float | None = Field(None, gt=0, description="Solid or rectangle width; default comp width")
@@ -69,6 +129,10 @@ class LayerSpec(Model):
     source: str | None = Field(None, description="Comp name for kind comp, a nested instance of that comp")
     fit: bool = Field(True, description="Model layers: scale so its largest extent times the square root of 3 (a rotation-safe bound) is 60% of the comp height, centered; false keeps the raw import")
     light_type: Literal["point", "spot", "parallel", "ambient", "environment"] = "point"
+    mesh_type: Literal["cube", "sphere", "plane", "cylinder", "cone", "torus"] = Field(
+        "cube", description="Parametric 3D mesh for kind mesh (After Effects 26.3+); size it with mesh")
+    mesh: MeshOptions | None = Field(None, description=MESH)
+    bevel: BevelOptions | None = Field(None, description=BEVEL)
     transform: Transform = Transform()
     three_d: bool = False
     in_point: float | None = None
@@ -83,13 +147,16 @@ class LayerSpec(Model):
     def visible(self):
         if self.kind == "shape_rect" and self.fill is None and self.stroke is None:
             raise ValueError("A shape_rect needs fill or stroke; color applies only to solids")
+        if self.kind != "mesh" and (self.mesh is not None or self.bevel is not None):
+            raise ValueError("mesh and bevel apply only to kind mesh")
         return self
 
 
 class SequenceItem(Model):
     layer: Layer | None = Field(None, description="Existing layer to move")
     file: str | None = Field(None, description="Absolute footage path to add as a layer")
-    duration: float | None = Field(None, gt=0, description="Seconds on the timeline; default the layer's own length")
+    duration: float | None = Field(None, gt=0, description="Seconds on the timeline, at most the source left from "
+                                                           "the layer's in point; default the layer's own length")
 
 
 class SequenceTransition(Model):
@@ -167,11 +234,26 @@ class Script(Result):
 
 class Output(Model):
     comp: str = Field(min_length=1)
-    file: str = Field(min_length=1)
-    frames: int = Field(ge=1)
+    file: str = Field(min_length=1, description="The output file of its queue entry; an image sequence keeps [#####]")
+    frames: int | None = Field(None, ge=1, description="Frames the output must have; defaults to the queue entry's "
+                                                       "time span at its frame rate, and a different count is refused")
 
 
-class RenderedOutput(Output):
+class RenderJob(Result):
+    job: str
+    state: Literal["running", "done", "failed", "cancelled", "unresolved"]
+    comp: str
+    file: str
+    frames: int = Field(description="Frames the queue entry renders")
+    done: int = Field(description="Frames aerender has logged")
+    written: int | None = Field(None, description="Frames the output has, once the render ended")
+    error: str | None = None
+
+
+class RenderedOutput(Model):
+    comp: str
+    file: str
+    frames: int
     rerendered: bool
     path: Literal["aerender", "saveFrameToPng"]
 
@@ -203,13 +285,17 @@ class Sequenced(Script):
     joins: list[dict[str, Any]]
 
 
+ItemRef = Annotated[int | Annotated[str, Field(min_length=1)],
+                    Field(description="Project item name (comp, footage or folder), or its id from ae_inspect")]
+
+
 class ItemMove(Model):
-    item: str = Field(min_length=1, description="Project item name (comp, footage or folder)")
+    item: ItemRef
     folder: str = Field(min_length=1, description="Folder path such as Footage/Audio, created when missing")
 
 
 class ItemRename(Model):
-    item: str = Field(min_length=1)
+    item: ItemRef
     name: str = Field(min_length=1)
 
 
@@ -228,8 +314,15 @@ class Properties(Script):
 
 
 class Fonts(Script):
-    fonts: list[dict[str, str]]
+    fonts: list[dict[str, Any]]
     count: int
+
+
+class FontReplaced(Script):
+    font: str
+    to: str
+    replaced: bool
+    layers: list[dict[str, Any]]
 
 
 class Expressions(Script):
@@ -270,6 +363,14 @@ class Inspect(Script):
     scope: Literal["project", "comp", "queue"]
 
 
+class Preflight(Script):
+    verdict: Literal["pass", "fail"]
+    missing_footage: list[dict[str, Any]]
+    missing_fonts: list[dict[str, Any]]
+    broken_expressions: list[dict[str, Any]]
+    warnings: list[dict[str, Any]]
+
+
 class CompNew(Script):
     comp: str
     renderer: str
@@ -293,6 +394,11 @@ class Footage(Script):
     layers_using: int
 
 
+class FootageEdited(Script):
+    action: Literal["info", "interpret", "proxy", "relink"]
+    items: list[dict[str, Any]]
+
+
 class Queue(Script):
     queue: list[dict[str, Any]]
 
@@ -308,7 +414,7 @@ class Transitions(Result):
 
 
 class ProjectState(Script):
-    action: Literal["open", "save", "save_as", "info", "reduce", "remove_unused", "consolidate"]
+    action: Literal["new", "open", "save", "save_as", "info", "reduce", "remove_unused", "consolidate"]
     removed: int | None
     path: str | None
     previous: str | None
@@ -320,8 +426,32 @@ class ProjectState(Script):
 class LayerChanged(Script):
     comp: str
     layer: dict[str, Any]
+    mesh: dict[str, Any] | None = Field(None, description="Mesh type and the mesh and bevel values set")
     properties_set: list[str]
     values: dict[str, Any]
+
+
+class TextRange(Model):
+    start: int = Field(ge=0, description="First character, 0-based")
+    end: int = Field(gt=0, description="Character after the last one")
+    font: str | None = Field(None, description="PostScript font name, as ae_fonts lists it")
+    size: float | None = Field(None, gt=0, description="Font size in pixels")
+    fill: Color | None = None
+    stroke: Color | None = None
+    stroke_width: float | None = Field(None, ge=0)
+    tracking: float | None = Field(None, description="Thousandths of an em")
+    bold: bool | None = Field(None, description="Faux bold")
+    italic: bool | None = Field(None, description="Faux italic")
+    baseline_shift: float | None = Field(None, description="Pixels")
+
+    @model_validator(mode="after")
+    def styled(self):
+        if self.end <= self.start:
+            raise ValueError(f"Range {self.start}-{self.end} ends at or before its start")
+        if all(getattr(self, k) is None for k in ("font", "size", "fill", "stroke", "stroke_width", "tracking",
+                                                  "bold", "italic", "baseline_shift")):
+            raise ValueError(f"Range {self.start}-{self.end} sets no style")
+        return self
 
 
 class TextChanged(Script):
@@ -329,13 +459,44 @@ class TextChanged(Script):
     layer: str
     text: str
     animators: int
+    overflow: bool | None = None
 
 
 class LayersEdited(Script):
     comp: str
-    action: Literal["duplicate", "delete", "reorder", "split", "precompose"]
+    action: Literal["duplicate", "delete", "reorder", "split", "precompose", "copy"]
     layers: list[Any]
     layer_count: int
+    to_comp: str | None = None
+
+
+class PartEdit(Model):
+    path: str = Field(min_length=1, description="An effect, mask, shape group or text animator by property path, "
+                                                "such as Effects/Glow, Masks/Mask 1, Contents/Group 1 or "
+                                                "Text/Animators/Animator 1")
+    action: Literal["remove", "enable", "disable", "move"]
+    to: int | None = Field(None, ge=1, description="move: the new 1-based position among its siblings")
+
+    @model_validator(mode="after")
+    def target(self):
+        if (self.action == "move") != (self.to is not None):
+            raise ValueError("to is given with move and only with move")
+        return self
+
+
+class BatchStep(Model):
+    tool: str = Field(min_length=1, description="A typed write tool, such as ae_layer_add or ae_keyframes")
+    args: dict[str, Any] = Field(default_factory=dict, description="The tool's arguments without project")
+
+
+class Batched(Script):
+    steps: list[dict[str, Any]]
+
+
+class PartsEdited(Script):
+    comp: str
+    layer: str
+    groups: dict[str, list[dict[str, Any]]]
 
 
 class CompChanged(Script):
@@ -380,6 +541,23 @@ class BeatGrid(Model):
     beats_per_bar: int = Field(4, ge=1, le=64)
     start: float = Field(0, ge=0)
     end: float = Field(gt=0, description="Seconds; the last beat falls before it")
+
+
+class Onsets(Model):
+    file: str = Field(min_length=1, description="Absolute path of an audio or video file")
+    offset: float = Field(0, description="Comp seconds where the file starts; onsets before comp time 0 are dropped")
+    rise: float = Field(6, gt=0, le=60, description="dB a frame's level must rise over the previous 70 ms")
+    floor: float = Field(-50, ge=-120, le=0, description="dB a frame's level must reach")
+    gap: float = Field(0.1, ge=0.01, le=10, description="Seconds between onsets at least")
+    comment: str = "onset"
+
+
+class Cuts(Model):
+    file: str = Field(min_length=1, description="Absolute path of a video file")
+    offset: float = Field(0, description="Comp seconds where the file starts; cuts before comp time 0 are dropped")
+    threshold: float = Field(0.4, gt=0, le=1, description="FFmpeg scene score, the change from the frame before "
+                                                          "from 0 to 1, a cut must reach")
+    comment: str = "cut"
 
 
 class MarkerSpec(Model):
@@ -549,6 +727,14 @@ class LightSpec(Model):
     shadow_diffusion: float | None = Field(None, ge=0)
     position: Vector | None = None
     point_of_interest: Vector | None = None
+    source: Layer | None = Field(None, description="Environment light: a 2D footage, still or comp layer of the comp "
+                                                   "whose image lights the scene")
+
+    @model_validator(mode="after")
+    def environment_source(self):
+        if self.source is not None and self.type not in (None, "environment"):
+            raise ValueError("source lights only an environment light; set type environment")
+        return self
 
 
 class ShapeAdded(Script):
@@ -586,6 +772,7 @@ class EssentialGraphics(Script):
 class TemplateRendered(Result):
     project: str
     texts: int
+    overflow: list[dict[str, Any]]
     footage: int
     outputs: list[dict[str, Any]]
 
@@ -602,7 +789,9 @@ class Collected(Result):
 
 class EssentialProperty(Model):
     layer: Layer
-    property: str = Field(description="Property path as in ae_keyframes, e.g. Text/Source Text or Transform/Position")
+    property: str | None = Field(None, description="Property path as in ae_keyframes, e.g. Text/Source Text or "
+                                                   "Transform/Position; omitted, the footage or comp layer itself "
+                                                   "becomes a media replacement control")
     name: str = Field(min_length=1)
 
 
@@ -626,6 +815,15 @@ class TextEdit(Model):
     leading: float | None = None
     justification: Literal["left", "center", "right", "full"] | None = None
     box: Annotated[list[float], Field(min_length=2, max_length=2)] | None = None
+    box_fit: BoxFit | None = Field(None, description=BOX_FIT)
+    box_align: BoxAlign | None = Field(None, description=BOX_ALIGN)
+    box_inset: float | None = Field(None, ge=0, description="Pixels between the box and its text on every side")
+    ranges: list[TextRange] = Field([], max_length=1000, description="Character ranges styled after the whole text")
+
+    @model_validator(mode="after")
+    def fit_at_top(self):
+        box_fit_check(self.box_fit, self.box_align)
+        return self
 
 
 class RenderTarget(Model):
@@ -633,6 +831,14 @@ class RenderTarget(Model):
     file: str = Field(min_length=1, description="Absolute output movie path")
     output_module: str = "High Quality"
     render_settings: str = "Best Settings"
+
+
+class TemplateVariant(Model):
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$",
+                      description="Replaces {name} in project and every renders file")
+    texts: list[TextEdit] = Field([], description="Text layers set after the shared texts")
+    footage: dict[str, str] = Field({}, description="Footage items replaced after the shared footage: name to "
+                                                    "absolute path")
 
 
 class RemapKey(Model):
@@ -684,6 +890,11 @@ class TextSelector(Model):
     amount: str | None = Field(None, description="expression: the Amount expression, 0 to 100")
 
 
+FontAxes = dict[Annotated[str, Field(min_length=4, max_length=4)], float]
+FONT_AXES = ("Variable font axes by 4-character tag, such as {\"wght\": 800}; each starts at the font's default. "
+             "The text's font must have each axis (After Effects 26.0+).")
+
+
 class AnimatorProperties(Model):
     opacity: float | None = Field(None, ge=0, le=100)
     position: Vector | None = None
@@ -699,6 +910,7 @@ class AnimatorProperties(Model):
     skew: float | None = None
     skew_axis: float | None = None
     character_offset: float | None = None
+    font_axes: FontAxes | None = Field(None, description=FONT_AXES)
 
 
 class TextAnimator(Model):
@@ -726,7 +938,7 @@ class TextAnimated(Script):
 class ControlSpec(Model):
     kind: Literal["slider", "angle", "point", "point3d", "color", "checkbox", "layer", "dropdown"]
     name: str = Field(min_length=1)
-    value: Any = Field(None, description="Number, [x, y], [x, y, z], [r, g, b], bool, a layer ref, or a dropdown index (1-based)")
+    value: Any = Field(None, description="Number, [x, y], [x, y, z], [r, g, b], bool, a layer ref, or a dropdown item's text or 1-based index")
     items: list[str] = Field([], description="dropdown menu items")
 
 
@@ -744,3 +956,59 @@ class ControlsSet(Script):
     layer: str
     controls: list[str]
     links: list[dict[str, Any]]
+
+
+class LayerBounds(Model):
+    left: float
+    top: float
+    right: float
+    bottom: float
+
+
+class LayoutLayer(Model):
+    layer: str
+    index: int
+    before: LayerBounds
+    after: LayerBounds
+    moved: Annotated[list[float], Field(min_length=2, max_length=2)]
+
+
+class Layout(Script):
+    comp: str
+    action: Literal["align", "distribute", "anchor"]
+    layers: list[LayoutLayer]
+
+
+class StaggerLayer(Model):
+    layer: str
+    index: int
+    offset: float
+    in_point: float
+    out_point: float
+    keys: int
+
+
+class Stagger(Script):
+    comp: str
+    mode: Literal["in_points", "keyframes", "both"]
+    layers: list[StaggerLayer]
+
+
+class ReframeComp(Model):
+    name: str
+    width: int
+    height: int
+    layers: int
+
+
+class ReframeLeft(Model):
+    comp: str
+    layer: str
+    index: int
+    reason: Literal["camera", "light", "3d", "locked"]
+
+
+class Reframe(Script):
+    comp: str
+    comps: list[ReframeComp]
+    left: list[ReframeLeft]

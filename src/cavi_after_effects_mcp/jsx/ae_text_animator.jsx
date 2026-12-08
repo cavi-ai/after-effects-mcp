@@ -14,24 +14,20 @@ function animatorAt(layer, index) {
     return layer.property("ADBE Text Properties").property("ADBE Text Animators").property(index);
 }
 
-function put(group, match, value) {
-    if (value !== null && value !== undefined) { group.property(match).setValue(value); }
-}
-
 function addSelector(layer, animator, s) {
     var sels = animatorAt(layer, animator).property("ADBE Text Selectors"), kind = {range: "ADBE Text Selector",
         wiggly: "ADBE Text Wiggly Selector", expression: "ADBE Text Expressible Selector"}[s.kind], sel, adv, a;
     sel = sels.addProperty(kind);
     if (s.kind === "range") {
         adv = sel.property("ADBE Text Range Advanced");
-        put(adv, "ADBE Text Range Type2", caviEnum(UNITS, s.unit, "unit"));
-        put(sel, "ADBE Text Percent Start", s.start);
-        put(sel, "ADBE Text Percent End", s.end);
-        put(sel, "ADBE Text Percent Offset", s.offset);
-        if (s.shape !== null) { put(adv, "ADBE Text Range Shape", caviEnum(SHAPES, s.shape, "shape")); }
-        put(adv, "ADBE Text Levels Max Ease", s.ease_high);
-        put(adv, "ADBE Text Levels Min Ease", s.ease_low);
-        put(adv, "ADBE Text Selector Smoothness", s.smoothness);
+        caviPut(adv, "ADBE Text Range Type2", caviEnum(UNITS, s.unit, "unit"));
+        caviPut(sel, "ADBE Text Percent Start", s.start);
+        caviPut(sel, "ADBE Text Percent End", s.end);
+        caviPut(sel, "ADBE Text Percent Offset", s.offset);
+        if (s.shape !== null) { caviPut(adv, "ADBE Text Range Shape", caviEnum(SHAPES, s.shape, "shape")); }
+        caviPut(adv, "ADBE Text Levels Max Ease", s.ease_high);
+        caviPut(adv, "ADBE Text Levels Min Ease", s.ease_low);
+        caviPut(adv, "ADBE Text Selector Smoothness", s.smoothness);
         if (s.animate !== null) {
             a = s.animate;
             caviKeys(sel.property("ADBE Text Percent Start"),
@@ -39,14 +35,14 @@ function addSelector(layer, animator, s) {
                  {time: a.start + a.duration, value: 100, ease_in: null, ease_out: null, interpolation: null}], a.ease);
         }
     } else if (s.kind === "wiggly") {
-        put(sel, "ADBE Text Range Type2", caviEnum(UNITS, s.unit, "unit"));
-        put(sel, "ADBE Text Wiggly Max Amount", s.max_amount);
-        put(sel, "ADBE Text Wiggly Min Amount", s.min_amount);
-        put(sel, "ADBE Text Temporal Freq", s.per_second);
-        put(sel, "ADBE Text Character Correlation", s.correlation);
-        put(sel, "ADBE Text Wiggly Random Seed", s.seed);
+        caviPut(sel, "ADBE Text Range Type2", caviEnum(UNITS, s.unit, "unit"));
+        caviPut(sel, "ADBE Text Wiggly Max Amount", s.max_amount);
+        caviPut(sel, "ADBE Text Wiggly Min Amount", s.min_amount);
+        caviPut(sel, "ADBE Text Temporal Freq", s.per_second);
+        caviPut(sel, "ADBE Text Character Correlation", s.correlation);
+        caviPut(sel, "ADBE Text Wiggly Random Seed", s.seed);
     } else {
-        put(sel, "ADBE Text Range Type2", caviEnum(UNITS, s.unit, "unit"));
+        caviPut(sel, "ADBE Text Range Type2", caviEnum(UNITS, s.unit, "unit"));
         if (s.amount !== null) {
             sel.property("ADBE Text Expressible Amount").expression = s.amount;
             if (sel.property("ADBE Text Expressible Amount").expressionError) {
@@ -54,6 +50,34 @@ function addSelector(layer, animator, s) {
             }
         }
     }
+}
+
+// A variable font axis is added by its tag and starts at the font's default; the font of the text must have it.
+function addFontAxes(layer, index, axes) {
+    var font = layer.property("ADBE Text Properties").property("ADBE Text Document").value.fontObject, data, have = {},
+        names = [], i, tag, prop, out = {};
+    if (typeof animatorAt(layer, index).property("ADBE Text Animator Properties").addVariableFontAxis !== "function") {
+        caviFail("Variable font axes need After Effects 26.0 or later");
+    }
+    data = font ? font.designAxesData : null;
+    for (i = 0; data && i < data.length; i++) {
+        have[data[i].tag] = true;
+        names.push(data[i].tag + " " + data[i].min + " to " + data[i].max);
+    }
+    for (tag in axes) {
+        if (axes.hasOwnProperty(tag) && !have.hasOwnProperty(tag)) {
+            caviFail("Font " + font.postScriptName + (names.length ? " has no variable axis " + tag + "; its axes are " +
+                names.join(", ") : " is not a variable font; it has no axis " + tag));
+        }
+    }
+    for (tag in axes) {
+        if (axes.hasOwnProperty(tag)) {
+            prop = animatorAt(layer, index).property("ADBE Text Animator Properties").addVariableFontAxis(tag);
+            prop.setValue(axes[tag]);
+            out[tag] = prop.value;
+        }
+    }
+    return out;
 }
 
 function maskIndex(layer, ref) {
@@ -66,7 +90,8 @@ function maskIndex(layer, ref) {
 }
 
 (function () {
-    var a = CAVI_ARGS, comp = caviComp(a.comp), layer = caviLayer(comp, a.layer), i, j, spec, index, name, value, report = [], opts;
+    var a = CAVI_ARGS, comp = caviComp(a.comp), layer = caviLayer(comp, a.layer), i, j, spec, index, name, value, report = [], opts,
+        axes, entry;
     if (!(layer instanceof TextLayer)) {
         caviFail("Layer " + layer.name + " is not a text layer");
     }
@@ -75,8 +100,11 @@ function maskIndex(layer, ref) {
         layer.property("ADBE Text Properties").property("ADBE Text Animators").addProperty("ADBE Text Animator");
         index = layer.property("ADBE Text Properties").property("ADBE Text Animators").numProperties;
         if (spec.name) { animatorAt(layer, index).name = spec.name; }
+        axes = null;
         for (name in spec.properties) {
-            if (spec.properties.hasOwnProperty(name) && spec.properties[name] !== null) {
+            if (name === "font_axes" && spec.properties[name] !== null) {
+                axes = addFontAxes(layer, index, spec.properties[name]);
+            } else if (spec.properties.hasOwnProperty(name) && spec.properties[name] !== null) {
                 value = spec.properties[name];
                 if (name === "position" && value.length === 2) { value = [value[0], value[1], 0]; }
                 if (name === "scale" && value.length === 2) { value = [value[0], value[1], 100]; }
@@ -84,16 +112,18 @@ function maskIndex(layer, ref) {
             }
         }
         for (j = 0; j < spec.selectors.length; j++) { addSelector(layer, index, spec.selectors[j]); }
-        report.push({name: animatorAt(layer, index).name, selectors: animatorAt(layer, index).property("ADBE Text Selectors").numProperties});
+        entry = {name: animatorAt(layer, index).name, selectors: animatorAt(layer, index).property("ADBE Text Selectors").numProperties};
+        if (axes !== null) { entry.font_axes = axes; }
+        report.push(entry);
     }
     if (a.path !== null) {
         opts = layer.property("ADBE Text Properties").property("ADBE Text Path Options");
-        put(opts, "ADBE Text Path", maskIndex(layer, a.path.mask));
-        put(opts, "ADBE Text First Margin", a.path.first_margin);
-        put(opts, "ADBE Text Last Margin", a.path.last_margin);
-        put(opts, "ADBE Text Reverse Path", a.path.reverse ? 1 : 0);
-        put(opts, "ADBE Text Perpendicular To Path", a.path.perpendicular ? 1 : 0);
-        put(opts, "ADBE Text Force Align Path", a.path.force_align ? 1 : 0);
+        caviPut(opts, "ADBE Text Path", maskIndex(layer, a.path.mask));
+        caviPut(opts, "ADBE Text First Margin", a.path.first_margin);
+        caviPut(opts, "ADBE Text Last Margin", a.path.last_margin);
+        caviPut(opts, "ADBE Text Reverse Path", a.path.reverse ? 1 : 0);
+        caviPut(opts, "ADBE Text Perpendicular To Path", a.path.perpendicular ? 1 : 0);
+        caviPut(opts, "ADBE Text Force Align Path", a.path.force_align ? 1 : 0);
     }
     caviReport({comp: comp.name, layer: layer.name, animators: report, path: a.path !== null ? opts.property("ADBE Text Path").value : null,
         animator_count: layer.property("ADBE Text Properties").property("ADBE Text Animators").numProperties, errors: []});
