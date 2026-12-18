@@ -2,7 +2,7 @@
 
 ## Make an entrance.
 
-![An illustrated red panda conducting a luminous animated sculpture](https://raw.githubusercontent.com/cavi-ai/after-effects-mcp/main/assets/after-effects-mcp-hero.png)
+![An illustrated red panda conducting a luminous animated sculpture](https://cavi-ai.xyz/docs-assets/after-effects-mcp/25badb38c98dd544ec8b90fbdd65eb2764f1f925/assets/after-effects-mcp-hero.png)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![PyPI weekly downloads](https://img.shields.io/pypi/dw/cavi-after-effects-mcp?label=PyPI%20downloads%2Fweek)](https://pypi.org/project/cavi-after-effects-mcp/)
 
@@ -40,7 +40,7 @@ The [setup guide](docs/after-effects-mcp/source/pages/guides/setup.md) and [firs
 
 This example adds an animated lower third over a shot and saves the composition as a project.
 
-![A frame from the example title: a server aisle with an animated lower third](https://raw.githubusercontent.com/cavi-ai/after-effects-mcp/main/examples/first-result/Title_2.5s.png)
+![A frame from the example title: a server aisle with an animated lower third](https://cavi-ai.xyz/docs-assets/after-effects-mcp/25badb38c98dd544ec8b90fbdd65eb2764f1f925/examples/first-result/Title_2.5s.png)
 
 [Explore the example](examples/first-result/README.md) or follow the [first comp guide](docs/after-effects-mcp/source/pages/guides/first-comp.md).
 
