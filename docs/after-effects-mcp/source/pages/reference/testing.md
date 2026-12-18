@@ -41,7 +41,7 @@ npm install
 npm run eval:probe
 ```
 
-`evals/probe.py` runs the [MCP Eval](https://git.cavi-ai.xyz/cavi-ai/mcp-eval) probes in `evals/manifest.json`
+`evals/probe.py` runs the [MCP Eval](https://github.com/cavi-ai/mcp-eval) probes in `evals/manifest.json`
 against the server over stdio, with the same missing application path. It fails when the catalog has more than
 60 tools, 120,000 schema bytes or 30,000 tokens, or a tool over 2,000 tokens, when pagination or the declared
 surfaces are wrong, or when an unknown protocol version is not refused. `MCPEVAL_EXECUTABLE` selects another

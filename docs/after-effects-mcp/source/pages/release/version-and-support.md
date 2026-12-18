@@ -5,7 +5,7 @@ This documentation is for `cavi-after-effects-mcp` {{PRODUCT_VERSION}}, released
 
 Versions follow Semantic Versioning and come from git tags. Before 1.0, the tool surface and result fields can
 still change. Every change is recorded in the repository
-[CHANGELOG.md](https://git.cavi-ai.xyz/cavi-ai/after-effects-mcp/src/branch/main/CHANGELOG.md).
+[CHANGELOG.md](https://github.com/cavi-ai/after-effects-mcp/blob/main/CHANGELOG.md).
 
 ## Checked application
 

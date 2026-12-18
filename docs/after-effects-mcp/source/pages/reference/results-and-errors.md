@@ -1,7 +1,7 @@
 # Results and errors
 
 Every tool returns the result and error shapes of the
-[MCP Core contract](https://git.cavi-ai.xyz/cavi-ai/mcp-core/src/branch/main/docs/mcp-core/source/pages/reference/results-and-errors.md):
+[MCP Core contract](https://github.com/cavi-ai/mcp-core/blob/main/docs/mcp-core/source/pages/reference/results-and-errors.md):
 structured content that matches the tool's output schema, and on failure an `error` with `code`, `outcome`
 and `next_action`. This page lists what this server adds.
 
