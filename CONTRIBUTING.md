@@ -7,7 +7,7 @@ This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 Install Python 3.15 or newer and [uv](https://docs.astral.sh/uv/), then:
 
 ```bash
-git clone https://git.cavi-ai.xyz/cavi-ai/after-effects-mcp.git
+git clone https://github.com/cavi-ai/after-effects-mcp.git
 cd after-effects-mcp
 uv sync --locked --dev
 ```
